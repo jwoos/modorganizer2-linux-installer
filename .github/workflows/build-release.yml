@@ -17,39 +17,8 @@ concurrency:
 
 jobs:
 
-  precheck:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check for existing tag
-        id: check_tag
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const tag = '${{inputs.version}}';
-            try {
-              await github.rest.git.getRef({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                ref: `tags/${tag}`
-              });
-              core.setOutput('exists', 'true');
-            } catch (error) {
-              if (error.status === 404) {
-                core.setOutput('exists', 'false');
-                return;
-              }
-              throw error;
-            }
-
-      - name: Fail if tag exists
-        if: steps.check_tag.outputs.exists == 'true'
-        run: |
-          echo "Error: Tag ${{inputs.version}} already exists."
-          exit 1
-
   build:
     runs-on: ubuntu-latest
-    needs: precheck
     container:
       image: archlinux:latest
     steps:
@@ -80,17 +49,36 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     steps:
-      - name: Create Release Tag
-        id: create_tag
+      - name: Ensure Release Tag
         uses: actions/github-script@v9
         with:
           script: |
-            await github.rest.git.createRef({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              ref: 'refs/tags/${{inputs.version}}',
-              sha: context.sha
-            })
+            const tag = '${{inputs.version}}';
+            try {
+              await github.rest.git.getRef({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ref: `tags/${tag}`
+              });
+              await github.rest.git.updateRef({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ref: tag,
+                sha: context.sha,
+                force: true
+              });
+            } catch (error) {
+              if (error.status === 404) {
+                await github.rest.git.createRef({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  ref: `refs/tags/${tag}`,
+                  sha: context.sha
+                });
+                return;
+              }
+              throw error;
+            }
 
       - name: Download Artifact
         uses: actions/download-artifact@v8
@@ -106,3 +94,5 @@ jobs:
           token: ${{secrets.GITHUB_TOKEN}}
           artifacts: /tmp/artifact/**
           name: "MO2-LINT ${{inputs.version}}"
+          allowUpdates: true
+          replacesArtifacts: true
