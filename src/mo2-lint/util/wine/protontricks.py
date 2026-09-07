@@ -37,12 +37,17 @@ def is_noise_line(line: str) -> bool:
         r"^[dl-][rwx-]{9}.*$",
         r"^protontricks - wine \d+: .*$",
         r"^protontricks \((?:INFO|WARNING)\): .*$",
+        r"err:hid:",
+        r"hid:get_container_id_for_usb_udev_device",
+        r"err:winebus:",
     )
     return any(re.search(pattern, line) for pattern in noise_patterns)
 
 
 def error_from_line(line: str) -> str | None:
     if is_warning_line(line):
+        return None
+    if is_noise_line(line):
         return None
 
     error_patterns = (
