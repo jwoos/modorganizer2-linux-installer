@@ -40,6 +40,53 @@ class TestHidUdevNoise(unittest.TestCase):
         self.assertIsNone(error_from_line(line))
 
 
+class TestWineDiagnosticsExcluded(unittest.TestCase):
+    def test_fixme_service_autostart_is_noise(self):
+        line = (
+            "003c:fixme:service:scmdatabase_autostart_services "
+            'Auto-start service L"winebth" failed to start: 1359'
+        )
+        self.assertTrue(is_noise_line(line))
+        self.assertIsNone(error_from_line(line))
+
+    def test_err_import_dll_not_found_is_noise(self):
+        line = (
+            "00e0:err:module:import_dll Library libvkd3d-1.dll "
+            '(which is needed by L"C:\\windows\\system32\\wined3d.dll") '
+            "not found"
+        )
+        self.assertTrue(is_noise_line(line))
+        self.assertIsNone(error_from_line(line))
+
+    def test_err_loader_init_failed_is_noise(self):
+        line = (
+            '00e0:err:module:loader_init Importing dlls for L"Z:\\app.exe" '
+            "failed, status c0000135"
+        )
+        self.assertTrue(is_noise_line(line))
+        self.assertIsNone(error_from_line(line))
+
+    def test_err_winediag_failed_is_noise(self):
+        line = "00d0:err:winediag:gnutls_initialize failed to load libgnutls"
+        self.assertTrue(is_noise_line(line))
+        self.assertIsNone(error_from_line(line))
+
+    def test_bare_err_prefix_is_noise(self):
+        line = "err:winebus:enumerate_udev_devices Failed to enumerate"
+        self.assertTrue(is_noise_line(line))
+        self.assertIsNone(error_from_line(line))
+
+    def test_uppercase_pid_is_noise(self):
+        line = "00B8:err:hid:some_func Failed to do something"
+        self.assertTrue(is_noise_line(line))
+        self.assertIsNone(error_from_line(line))
+
+    def test_bare_wine_loader_error_still_fatal(self):
+        self.assertIsNotNone(
+            error_from_line("wine: could not load kernel32.dll, status c0000135")
+        )
+
+
 class TestWarningOnlyExit(unittest.TestCase):
     def test_warning_plus_hid_noise_is_ignored_exit(self):
         output = ProtontricksOutput(["warning: WINE is missing", HID_UDEV_LINE])

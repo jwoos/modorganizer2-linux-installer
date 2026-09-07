@@ -40,6 +40,8 @@ def is_noise_line(line: str) -> bool:
         r"err:hid:",
         r"hid:get_container_id_for_usb_udev_device",
         r"err:winebus:",
+        r"^[0-9a-fA-F]+:(?:err|fixme|warn):",
+        r"^(?:err|fixme|warn):",
     )
     return any(re.search(pattern, line) for pattern in noise_patterns)
 
