@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 
+import io
 import json
+import os
+import shlex
+import shutil
 import ssl
 import stat
+import subprocess
+import tarfile
 from pathlib import Path
 from shutil import copyfile as copy
 from shutil import copytree, rmtree
@@ -21,6 +27,7 @@ from util.state_file import symlink_instance
 from util.theme.gtk_gen import generate_gtk_theme
 from util.theme.kde_gen import generate_kde_theme
 
+from shared import host
 from shared.mo2_ini import update_mo2_ini
 
 ssl_context = ssl.create_default_context(cafile=certifi.where())
@@ -28,6 +35,7 @@ ssl_context = ssl.create_default_context(cafile=certifi.where())
 cache_dir: Path = Path("~/.cache/mo2-lint").expanduser()
 download_dir = cache_dir / "downloads"
 extract_dir = download_dir / "extracted"
+tools_dir = download_dir / "bin" / host.machine()
 
 
 def install_theme(theme_slug: str, destination: Path) -> bool:
@@ -126,10 +134,15 @@ def download_mod_organizer():
     Runs the download and installation process for Mod Organizer 2.
     """
 
-    url = var.resource_info.mod_organizer.download_url
-    checksum = var.resource_info.mod_organizer.checksum
-    path_internal = var.resource_info.mod_organizer.path_internal
-    checksum_internal = var.resource_info.mod_organizer.checksum_internal
+    resource = tool_resource("mod_organizer")
+    if not resource:
+        logger.error("No mod_organizer resource configured in resource_info.yml.")
+        raise SystemExit(1)
+
+    url = resource.download_url
+    checksum = getattr(resource, "checksum", None)
+    path_internal = getattr(resource, "path_internal", None)
+    checksum_internal = getattr(resource, "checksum_internal", None)
     local_archive = var.input_params.mo2_archive
     destination = var.input_params.directory
     theme = getattr(var.input_params, "theme", None)
@@ -145,6 +158,10 @@ def download_mod_organizer():
         downloaded = local_archive
         destination.mkdir(parents=True, exist_ok=True)
     else:
+        if host.is_arm64():
+            logger.info(
+                "ARM64 detected. Downloading Mod Organizer 2 with patched USVFS."
+            )
         logger.info("Starting download process for Mod Organizer 2")
         logger.trace(
             f"Download info: url={url}, checksum={checksum}, path_internal={path_internal}, checksum_internal={checksum_internal}"
@@ -188,6 +205,220 @@ def download_winetricks():
     if downloaded:
         downloaded.chmod(downloaded.stat().st_mode | stat.S_IEXEC)
     logger.success("Winetricks download complete.")
+
+
+def add_tools_to_path():
+    """
+    Appends the downloaded tools directory to PATH, so host-installed tools take priority.
+    """
+    path = os.environ.get("PATH", "")
+    if str(tools_dir) not in path.split(os.pathsep):
+        os.environ["PATH"] = os.pathsep.join(filter(None, (path, str(tools_dir))))
+        logger.trace(f"Added {tools_dir} to PATH")
+
+
+def download_tool_resource(resource: var.Resource) -> Path | None:
+    """Verify cached packages and try the pinned mirror, then its snapshot fallback."""
+    for url in filter(None, (resource.download_url, resource.fallback_url)):
+        cached = download_dir / url.rsplit("/", 1)[-1]
+        if (
+            cached.exists()
+            and resource.checksum
+            and not compare_checksum(cached, resource.checksum)
+        ):
+            logger.warning(
+                f"Discarding archive-tool download with an invalid checksum: {cached}"
+            )
+            cached.unlink()
+        downloaded = dl(url, download_dir, checksum=resource.checksum)
+        # dl() immediately returns existing files: another process may have populated
+        # the cache after our check above, so verify that return path as well.
+        if (
+            downloaded
+            and resource.checksum
+            and not compare_checksum(downloaded, resource.checksum)
+        ):
+            downloaded.unlink(missing_ok=True)
+            downloaded = None
+        if downloaded:
+            return downloaded
+        logger.warning(f"Archive-tool download failed: {url}")
+    return None
+
+
+def validate_tool(binary: Path, argument: str) -> bool:
+    """Check executable startup and report expected failures without a traceback."""
+    try:
+        result = subprocess.run(
+            [str(binary), argument],
+            capture_output=True,
+            timeout=15,
+            check=False,
+            text=True,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        logger.error(
+            f"Downloaded archive tool cannot run: {binary}: {error}. Install this tool with your package manager and try again."
+        )
+        return False
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        logger.error(
+            f"Downloaded archive tool cannot run: {binary} (exit {result.returncode}): {detail}. The cabextract fallback requires glibc 2.17 or newer; install a host copy with your package manager if needed."
+        )
+        return False
+    return True
+
+
+def discard_tool_cache(tool: str, root: Path):
+    """Remove a broken private extraction and its link so it can be rebuilt."""
+    root = root.resolve()
+    if root != extract_dir.resolve() and root.is_relative_to(extract_dir.resolve()):
+        rmtree(root, ignore_errors=True)
+    link = tools_dir / tool
+    if link.is_symlink():
+        link.unlink(missing_ok=True)
+
+
+def tool_resource(name: str) -> var.Resource | None:
+    suffix = "_arm64" if host.is_arm64() else ""
+    return getattr(var.resource_info, name + suffix)
+
+
+def download_7zip() -> Path | None:
+    """Download or reuse the official static 7-Zip executable."""
+    resource = tool_resource("sevenzip")
+    if not resource:
+        logger.error("No sevenzip resource configured in resource_info.yml.")
+        return None
+    root = extract_dir / "7zip" / Path(resource.download_url).stem
+    binary = root / resource.path_internal
+    if binary.exists():
+        if validate_tool(binary, "i"):
+            return binary
+        discard_tool_cache("7z", root)
+    downloaded = download_tool_resource(resource)
+    if not downloaded:
+        return None
+    try:
+        with tarfile.open(downloaded) as archive:
+            archive.extract(str(resource.path_internal), root, filter="data")
+        binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    except (OSError, tarfile.TarError, KeyError) as error:
+        logger.error(f"Failed to extract 7-Zip from {downloaded}: {error}")
+        discard_tool_cache("7z", root)
+        return None
+    if not validate_tool(binary, "i"):
+        discard_tool_cache("7z", root)
+        return None
+    logger.success("7-Zip download complete.")
+    return binary
+
+
+def debian_payload(package: Path) -> bytes:
+    """Read data.tar.* from Debian's ar container; Python handles its compression."""
+    with package.open("rb") as stream:
+        if stream.read(8) != b"!<arch>\n":
+            raise ValueError("Not a Debian ar package")
+        while header := stream.read(60):
+            if len(header) != 60 or header[58:] != b"`\n":
+                raise ValueError("Invalid Debian ar member header")
+            name = header[:16].decode("ascii").strip().rstrip("/")
+            size = int(header[48:58])
+            if size < 0:
+                raise ValueError("Invalid Debian ar member size")
+            if name.startswith("data.tar"):
+                payload = stream.read(size)
+                if len(payload) != size:
+                    raise ValueError("Truncated Debian data archive")
+                return payload
+            stream.seek(size + size % 2, 1)
+    raise ValueError("Debian package has no data archive")
+
+
+def extract_debian_resource(resource: var.Resource, root: Path) -> Path | None:
+    """Extract one pinned Debian package member without external archive tools."""
+    downloaded = download_tool_resource(resource)
+    if not downloaded:
+        return None
+    try:
+        with tarfile.open(fileobj=io.BytesIO(debian_payload(downloaded))) as archive:
+            archive.extract(str(resource.path_internal), root, filter="data")
+    except (OSError, ValueError, tarfile.TarError, KeyError) as error:
+        logger.error(f"Failed to extract archive-tool package {downloaded}: {error}")
+        return None
+    return root / resource.path_internal
+
+
+def download_cabextract() -> Path | None:
+    """Cache Debian cabextract and its private libmspack, leaving the host unchanged."""
+    cab, mspack = tool_resource("cabextract"), tool_resource("libmspack")
+    if not cab or not mspack:
+        logger.error("cabextract and libmspack resources are not configured.")
+        return None
+    root = (
+        extract_dir / "cabextract" / host.machine() / f"{cab.version}-{mspack.version}"
+    )
+    wrapper = root / "cabextract"
+    if wrapper.exists():
+        if validate_tool(wrapper, "--version"):
+            return wrapper
+        discard_tool_cache("cabextract", root)
+    binary = extract_debian_resource(cab, root)
+    library = extract_debian_resource(mspack, root)
+    if not binary or not library:
+        discard_tool_cache("cabextract", root)
+        return None
+    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    link = library.parent / "libmspack.so.0"
+    if not link.is_symlink():
+        link.symlink_to(library.name)
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f"export LD_LIBRARY_PATH={shlex.quote(str(library.parent))}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\n"
+        f'exec {shlex.quote(str(binary))} "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC)
+    if not validate_tool(wrapper, "--version"):
+        discard_tool_cache("cabextract", root)
+        return None
+    logger.success("cabextract download complete.")
+    return wrapper
+
+
+def download_archive_tools():
+    """Ensure winetricks and patool have archive tools before configuring the prefix."""
+    add_tools_to_path()
+    for tool, argument in (("7z", "i"), ("cabextract", "--version")):
+        link = tools_dir / tool
+        if (
+            link.is_symlink()
+            and shutil.which(tool) == str(link)
+            and not validate_tool(link, argument)
+        ):
+            discard_tool_cache(tool, link.resolve().parent)
+    missing = [tool for tool in ("7z", "cabextract") if not shutil.which(tool)]
+    if not missing:
+        logger.debug("7z and cabextract found on PATH")
+        return
+    if not (host.is_x86_64() or host.is_arm64()):
+        logger.critical(
+            f"Automatic archive-tool downloads support x86_64 and ARM64 only. Please install the missing host tools: {', '.join(missing)}."
+        )
+        raise SystemExit(1)
+    tools_dir.mkdir(parents=True, exist_ok=True)
+    for tool, download in (("7z", download_7zip), ("cabextract", download_cabextract)):
+        if tool in missing and (binary := download()):
+            link = tools_dir / tool
+            link.unlink(missing_ok=True)
+            link.symlink_to(binary)
+    missing = [tool for tool in missing if not shutil.which(tool)]
+    if missing:
+        logger.critical(
+            f"Required tools could not be found or downloaded: {', '.join(missing)}. Please install them with your package manager and try again."
+        )
+        raise SystemExit(1)
 
 
 def download_java():
@@ -419,7 +650,7 @@ def install_scriptextender(
 
 def download_plugin(plugin: str):
     """
-    Downloads and installs the specified plugin from its manifest or direct URL.
+    Downloads and installs the specified plugin from its manifest, direct URL, or Nexus Mods.
 
     Parameters
     ----------
@@ -435,7 +666,37 @@ def download_plugin(plugin: str):
     checksum = None
     file_whitelist = None
 
-    if plugin_obj.direct:
+    destination = download_dir / "plugins" / plugin
+    downloaded = None
+
+    if plugin_obj.nexus:
+        nexus = plugin_obj.nexus
+        slug = nexus.get("slug") or (var.game_info and var.game_info.nexus_slug)
+        if not slug:
+            logger.warning(
+                f"No Nexus game slug available for plugin {plugin}. Skipping."
+            )
+            return
+        logger.debug(
+            f"Using Nexus download for plugin {plugin}: {slug} mod {nexus.get('mod_id')}, file {nexus.get('file_id')}"
+        )
+        downloaded = nexus_dl(
+            slug,
+            nexus.get("mod_id"),
+            nexus.get("file_id"),
+            destination,
+            checksum=plugin_obj.checksum,
+        )
+        file_whitelist = plugin_obj.file_whitelist
+        if not downloaded:
+            logger.warning(
+                f"Could not automatically download plugin {plugin} from Nexus Mods. Manual installation required."
+            )
+            logger.warning(
+                "This may be due to an invalid API key or lack of Nexus Premium subscription."
+            )
+            return
+    elif plugin_obj.direct:
         url = plugin_obj.direct
         checksum = plugin_obj.checksum
         file_whitelist = plugin_obj.file_whitelist
@@ -459,11 +720,13 @@ def download_plugin(plugin: str):
             f"Parsed manifest for plugin {plugin}: download URL: {url}, file whitelist: {file_whitelist}"
         )
 
-    if not url:
-        return
-
-    destination = download_dir / "plugins" / plugin
-    downloaded = dl(url, destination, url.split("/")[-1], checksum=checksum)
+    if not downloaded:
+        if not url:
+            return
+        downloaded = dl(url, destination, url.split("/")[-1], checksum=checksum)
+        if not downloaded:
+            logger.warning(f"Failed to download plugin {plugin} from {url}. Skipping.")
+            return
     logger.debug(f"Downloaded plugin {plugin} to {downloaded}")
 
     extract_dest = extract_dir / "plugins" / plugin / downloaded.name

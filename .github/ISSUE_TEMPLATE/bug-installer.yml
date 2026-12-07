@@ -16,18 +16,25 @@ body:
           required: true
         - label: I have confirmed that my issue has not already been reported.
           required: true
+        - label: I have confirmed that I will not be reading the template or documentation and my report is incomplete.
+          required: false
   - type: dropdown
     id: version
     attributes:
       label: Installer version
       options:
-        - "7.0.0-rc1"
-        - "7.0.0-rc2"
-        - "7.0.0-rc3"
-        - "7.0.0-rc4"
-        - "7.0.0-rc5"
-        - "7.0.0-rc6"
-        - "7.0.0-rc7"
+        - "7.0.0-b1"
+        - "7.0.0"
+        - "7.0.1"
+        - "7.0.2"
+        - "7.0.3"
+        - "7.0.4"
+        - "7.0.5"
+        - "7.1.0"
+        - "7.1.0+hf1"
+        - "7.1.1"
+        - "7.1.2"
+        - "7.1.3"
     validations:
       required: true
   - type: dropdown
@@ -69,7 +76,8 @@ body:
       description: How is the game installed / launched?
       options:
         - "Steam"
-        - "Heroic Games Launcher"
+        - "Heroic - GOG"
+        - "Heroic - Epic"
         - "Other (describe in Additional Info)"
     validations:
       required: true
@@ -86,14 +94,14 @@ body:
     attributes:
       label: Proton/Wine Version
       description: What version of Proton or Wine are you using?
-      placeholder: 'Proton 11.0, Wine 6.0, etc.'
+      placeholder: 'Proton 11.0-2, GE-Proton11-10, Wine 6.0, etc.'
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
       label: Logs
-      description: Please include the logs here. You can find your log files in `~/.cache/mo2-lint/logs/`. *Drag & drop or pastebin urls only*. No pasting logs or snippets, or your issue will be ignored.
+      description: Please include the logs here. You can find your log files in `~/.cache/mo2-lint/logs/`. *Drag & drop or pastebin urls only*. Plain text will cause your issue to be closed automatically, with the exception of `N/A` for no logs available.
       placeholder: Drag & drop any relevant log files here.
     validations:
       required: true

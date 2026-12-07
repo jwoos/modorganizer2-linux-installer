@@ -13,7 +13,7 @@ The `Makefile` builds three artifacts (`make _build` builds all):
 
 | Binary | Source | Runs on | Role |
 |:--|:--|:--|:--|
-| `mo2-lint` | `src/mo2-lint/` + `src/shared/` + `configs/` | Linux | Main installer CLI (`install`, `uninstall`, `update`, `list`, `pin`/`unpin`). |
+| `mo2-lint` | `src/mo2-lint/` + `src/shared/` + `configs/` | Linux | Main installer: Textual TUI plus CLI (`install`, `uninstall`, `update`, `list`, `pin`/`unpin`). |
 | `nxm-handler` | `src/nxm-handler/` + `src/shared/` | Linux | Handles `nxm://` download links from Nexus Mods (Steam via in-process protontricks, Heroic via `wine`). |
 | `mo2-redirector.exe` | `src/redirector/` + `src/shared/` + `configs/` | Wine/Proton prefix | Windows `.exe` launched by Steam; redirects into the MO2 instance. Requires Wine + Windows Python 3.13 (`make redirector`). |
 
@@ -35,6 +35,7 @@ src/
   mo2-lint/
     __init__.py            # Click CLI definition, pre_init(), start(), pull_config()
     command/               # install.py, uninstall.py, update.py, list.py, pin.py
+    tui/                   # Textual TUI (home.py, install.py, manage.py, settings.py, tui.tcss)
     step/                  # install pipeline stages (configure_prefix, launch_opt,
                            # external_resources, load_game_info, workarounds)
     util/
@@ -42,10 +43,11 @@ src/
       state_file.py        # instance tracking (match_instances, write_state)
       internal_file.py     # bundled-vs-source path resolution
       download.py / checksum.py
-      steam/ heroic/       # library detection (find_library)
-      launch_opt/          # steam.py, appinfo.py, gog.py, epic.py, editor.py
+      steam/               # find_library, path, proton (app names, compat tools), proton_wrapper
+      heroic/              # find_library
+      launch_opt/          # steam.py, appinfo.py, gog.py, epic.py, editor.py (+ README.md)
       nexus/               # api.py, download_mod.py, install_handler.py
-      wine/                # protontricks.py (in-process), winetricks.py (subprocess)
+      wine/                # protontricks.py (subprocess-per-call), winetricks.py (subprocess)
       theme/ redirector/   # kde_gen, gtk_gen, redirector install/uninstall
       lang.py
   nxm-handler/
@@ -58,6 +60,9 @@ src/
   shared/
     logger.py              # loguru setup (add_loggers/remove_loggers)
     mo2_ini.py             # MO2 ini read/write helpers
+    host.py / proton.py    # shared host + Proton helpers
+    protontricks_arm64.py  # ARM64 env sanitizing + protontricks entry shim
+  steam-proton-wrapper/    # Steam compat-tool wrapper (proton, toolmanifest.vdf, ...)
 ```
 
 ## Install command flow
@@ -78,16 +83,34 @@ src/
      `step/load_game_info.py::get_launcher()` (force `--launcher` or auto-detect
      via Steam `steamapps/common/<subdir>` vs Heroic data) and `get_library()`.
    - `download_winetricks()` (`step/external_resources.py`) → must run before
-     prefix configuration; `protontricks_environment()` prefers
+     prefix configuration; `get_winetricks_path()` prefers
      `~/.cache/mo2-lint/downloads/winetricks` for the `WINETRICKS` env.
    - `configure_prefix()` (`step/configure_prefix.py`):
-     Steam → protontricks `get_prefix()` then `apply(app_id, defaults + game.tricks)`
+     Steam → `get_prefix()` then `apply(app_id, defaults + game.tricks)`
      with defaults `win10,arial,fontsmooth=rgb,vcrun2022` (drops `arial` without
      `cabextract`), then `import_registry()` of staged `tweaks.reg`.
      GOG/Epic → `winetricks.apply(prefix, tricks)` subprocess, no protontricks.
    - `download()` (MO2 archive, plugins, script extender), `symlink_instance()`,
      `install_handler()`, `install_redirector()`,
      `step/launch_opt.py::add_launch_opt()`, `apply_workarounds()`.
+
+## Protontricks invocation model
+
+`src/mo2-lint/util/wine/protontricks.py::run()` spawns **one isolated
+subprocess per call** (in-process calls corrupted shared fd/threading state
+after the first invocation). From source it runs
+`sys.executable -c "...protontricks_arm64.apply(); ...pt(sys.argv[1:])"`;
+when frozen, `sys.executable` is the bundle, so it re-execs in
+`MO2_LINT_PROTONTRICKS_BRIDGE` mode instead. Each call sets
+`--verbose --no-bwrap`, sanitizes the env (`protontricks_arm64`),
+pins `WINETRICKS` to the downloaded winetricks, sets `PROTON_VERSION`
+(`--proton-version` override or auto-detect), and disables winebus.
+Stdout/stderr stream line-by-line into loguru via `log_translation()`;
+non-zero exits are parsed with `error_from_output()` and re-raised as
+`SystemExit`, except warning-only exits (`has_ignored_warning_exit`).
+`src/nxm-handler/protontricks_util.py` is the older minimal variant:
+same `run()` shape but still in-process, no env setup, no error parsing
+(logs non-zero and continues). Do not "unify" the two without reason.
 
 ## Global state
 

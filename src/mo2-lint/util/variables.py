@@ -7,6 +7,7 @@ from typing import Final
 
 import yaml
 from loguru import logger
+from tomlkit import document, dumps, parse, table
 from util.internal_file import internal_file
 
 
@@ -82,6 +83,7 @@ class InstallerSettings:
     launcher: str | None = None
     theme: str | None = None
     plugins: tuple[str, ...] = field(default_factory=tuple)
+    skip_tutorial: bool = False
     folder_name: str | None = None
     check_updates: bool = True
     refresh_configs: bool = True
@@ -90,6 +92,8 @@ class InstallerSettings:
 
 
 settings: InstallerSettings | None = None
+settings_path = Path("~/.config/mo2-lint/settings.toml").expanduser()
+settings_path = Path("~/.config/mo2-lint/settings.toml").expanduser()
 
 
 def set_parameters(args: Input | dict):
@@ -119,9 +123,13 @@ def load_settings(path: Path | None = None):
         Path to the settings TOML file. If not provided, defaults to ~/.config/mo2-lint/settings.toml.
     """
 
-    global settings
+    global settings, settings_path
     if not path:
-        path = Path("~/.config/mo2-lint/settings.toml").expanduser()
+        path = settings_path
+    else:
+        path = path.expanduser()
+
+    settings_path = path
 
     if not path.exists():
         logger.warning(f"Settings TOML file not found at {path}. Using empty settings.")
@@ -151,6 +159,7 @@ def load_settings(path: Path | None = None):
         launcher=launcher,
         theme=theme,
         plugins=plugins,
+        skip_tutorial=bool(instance.get("skip_tutorial", False)),
         folder_name=folder_name,
         check_updates=installer.get("check_updates", True),
         refresh_configs=installer.get("refresh_configs", True),
@@ -158,6 +167,33 @@ def load_settings(path: Path | None = None):
         games=games,
     )
     logger.trace(f"Loaded settings: {settings}")
+
+
+def save_settings(path: Path | None = None):
+    """Persist installer settings while preserving unrelated TOML content."""
+    path = path.expanduser() if path else settings_path
+    if path.exists():
+        config = parse(path.read_text(encoding="utf-8"))
+    else:
+        config = document()
+
+    installer = config.setdefault("installer", table())
+    installer["log_level"] = settings.log_level or "info"
+    installer["check_updates"] = settings.check_updates
+    installer["refresh_configs"] = settings.refresh_configs
+
+    instance = config.setdefault("instance", table())
+    instance["launcher"] = settings.launcher or ""
+    instance["theme"] = settings.theme or ""
+    instance["plugins"] = list(settings.plugins)
+    instance["skip_tutorial"] = settings.skip_tutorial
+
+    folders = instance.setdefault("folders", table())
+    folders["root_folder"] = str(settings.root_folder) if settings.root_folder else ""
+    folders["folder_name"] = settings.folder_name or ""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(dumps(config), encoding="utf-8")
 
 
 @dataclass
@@ -406,112 +442,88 @@ class LauncherIDs:
 
 
 @dataclass
-class AppInfo:
+class ProtonWrapper:
     """
-    Data class for storing appinfo.vdf data for a specific game.
+    Additional parameters required to setup the Steam Proton wrapper before MO2 can be installed, and to launch protontricks.
 
     Parameters
     -----------
-    index : int
-        Numeric index for the launch option.
-    executable : str
-        Path to the desired executable, relative to the game's install directory. Default is "mo2-redirector.exe".
-    arguments : list[str], optional
-        List of launch arguments to use with the executable.
-    type : str, optional
-        Type of launch option (e.g., "default", "none", "vr", "server", "OPTION1", "OPTION2", "OPTION3"). Default is "OPTION3".
-    oslist : list[str], optional
-        List of operating systems the launch option is valid for. e.g. 'windows', 'linux', 'macos'.
-    osarch : str, optional
-        OS architecture the launch option is valid for (e.g., "32", "64").
-    description : str, optional
-        Label for the launch option, shown in the Steam UI.
+    tool_id : int
+        The Steam compatibility tool ID for the Proton wrapper.
+    tool_path : Path
+        Where the compatibility tool is installed.
+    proton_version : str
+        Which Proton version the compatibility tool uses.
+    proton_path : Path
+        Where Proton is installed for the Proton version at the time the compatibility tool was installed.
+        Steam can move Proton after the compatibility tool was installed.
+    pinned : bool
+        True if the Proton version should be considered to be pinned (for example if the user specified the specific Proton version to use when installing). Pinned Proton versions should not be automatically updated to the current default Proton version when updating MO2.
     """
 
-    index: int = -1
-    executable: str = "mo2-redirector.exe"
-    arguments: list[str] | None = None
-    type: str = "OPTION3"
-    oslist: list[str] = None
-    osarch: str | None = None
-    description: str | None = None
-    description_loc: dict[str, str] | None = None
+    tool_id: str
+    tool_path: Path
+    proton_version: str
+    proton_path: Path
+    pinned: bool
 
     @classmethod
-    def from_dict(cls, data: dict, index: int | None = None) -> "AppInfo":
+    def from_dict(cls, data: "ProtonWrapper | dict | None") -> "ProtonWrapper | None":
+        if data is None:
+            return None
+        if isinstance(data, cls):
+            return data
+
+        tool_path = data.get("tool_path")
+        if tool_path is not None:
+            tool_path = Path(tool_path)
+
+        proton_path = data.get("proton_path")
+        if proton_path is not None:
+            proton_path = Path(proton_path)
+
         return cls(
-            index=index,
-            executable=data.get("executable", "mo2-redirector.exe"),
-            arguments=data.get("arguments") or None,
-            type=data.get("type", "none"),
-            oslist=data.get("oslist", []),
-            osarch=data.get("osarch") or (data.get("config", {}).get("osarch") or None),
-            description=data.get("description") or None,
-            description_loc=data.get("description_loc") or None,
+            tool_id=data.get("tool_id"),
+            tool_path=tool_path,
+            proton_version=data.get("proton_version"),
+            proton_path=proton_path,
+            pinned=bool(data.get("pinned", False)),
         )
 
     @classmethod
-    def to_dict(cls, data: "AppInfo") -> dict[str, any]:
-        result = {
-            "index": data.index,
-            "executable": data.executable,
-            "arguments": data.arguments,
-            "type": data.type,
-        }
-        if data.description:
-            result["description"] = data.description
-        if data.description_loc:
-            result["description_loc"] = data.description_loc
-        if data.osarch:
-            result["config"] = {
-                "oslist": data.oslist,
-                "osarch": data.osarch,
-            }
-        else:
-            result["config"] = {
-                "oslist": data.oslist,
-            }
+    def to_dict(cls, data: "ProtonWrapper | None") -> dict[str, any] | None:
+        if data is None:
+            return None
 
-        return result
+        return {
+            "tool_id": data.tool_id,
+            "tool_path": data.tool_path,
+            "proton_version": data.proton_version,
+            "proton_path": data.proton_path,
+            "pinned": data.pinned,
+        }
 
     def __post_init__(self):
-        if self.index is None or self.index < 0:
-            logger.critical(
-                "AppInfo: 'index' parameter is required but was not provided."
-            )
-            logger.critical(
-                "This should not happen. Please report this to the developer."
-            )
-        if not self.executable:
-            logger.critical(
-                "AppInfo: 'executable' parameter is required but was not provided."
-            )
-            logger.critical(
-                "This should not happen. Please report this to the developer."
-            )
-        if self.osarch and self.osarch not in ("32", "64"):
-            logger.critical(
-                "AppInfo: 'osarch' parameter must be either '32' or '64' if provided."
-            )
-            logger.critical(
-                "This should not happen. Please report this to the developer."
-            )
-        if self.type not in (
-            "default",
-            "none",
-            "vr",
-            "server",
-            "OPTION1",
-            "OPTION2",
-            "OPTION3",
-        ):
-            logger.critical(
-                "AppInfo: 'type' parameter must be one of 'default', 'none', 'vr', 'server', 'OPTION1', 'OPTION2', or 'OPTION3'."
-            )
+        bug = False
+        required = [
+            "tool_id",
+            "tool_path",
+            "proton_version",
+            "proton_path",
+            "pinned",
+        ]
+
+        for name in required:
+            if getattr(self, name, None) is None:
+                logger.critical(
+                    f"ProtonWrapper: '{name}' parameter is required but not provided."
+                )
+
+        if bug:
+            # Only show this once at the end, instead once per missing field
             logger.critical(
                 "This should not happen. Please report this to the developer."
             )
-            raise SystemExit(1)
 
 
 @dataclass
@@ -555,10 +567,11 @@ class GameInfo:
     subdirectory: str | dict[str, str] | None = None
     executable: str | dict[str, str] | None = None
     tricks: tuple[str, ...] | None = field(default_factory=tuple)
-    launch_options: dict[str, AppInfo] | None = field(default_factory=dict)
+    launch_options: dict[str, ProtonWrapper] | None = field(default_factory=dict)
     script_extenders: list[ScriptExtender] | None = field(default_factory=list)
     workarounds: dict | None = field(default_factory=dict)
     plugins: tuple[str, ...] | None = field(default_factory=tuple)
+    proton_executable: str | dict[str, str] | None = None
 
     @classmethod
     def from_dict(cls, data: "dict[str, any] | GameInfo") -> "GameInfo":
@@ -582,6 +595,7 @@ class GameInfo:
             else None,
             workarounds=data.get("workarounds") or {},
             plugins=tuple(data.get("plugins") or ()),
+            proton_executable=data.get("proton_executable") or None,
         )
 
     def __post_init__(self):
@@ -702,6 +716,8 @@ class Resource:
     -----------
     download_url : str
         Direct download URL for the resource.
+    fallback_url : str, optional
+        Alternate mirror for the same checksum-pinned resource.
     checksum : str, optional
         SHA-256 checksum of the resource file.
     path_internal : Path, optional
@@ -725,6 +741,7 @@ class Resource:
     checksum_internal: str | None = None
     version: str | None = None
     file_whitelist: FileWhitelist | None = None
+    fallback_url: str | None = None
 
     @classmethod
     def from_dict(cls, data: "dict[str, any] | Resource") -> "Resource":
@@ -732,6 +749,7 @@ class Resource:
             return data
         return cls(
             download_url=data.get("download_url"),
+            fallback_url=data.get("fallback_url"),
             version=data.get("version") if "version" in data else None,
             checksum=data.get("checksum") if "checksum" in data else None,
             path_internal=data.get("path_internal")
@@ -765,10 +783,22 @@ class ResourceInfo:
     -----------
     mod_organizer : Resource
         Resource instance for Mod Organizer.
+    mod_organizer_arm64 : Resource, optional
+        Mod Organizer build with ARM64-compatible USVFS, used on ARM64 hosts.
     winetricks : Resource
         Resource instance for Winetricks.
     java : Resource, optional
         Resource instance for Java.
+    vcredist_x86 : Resource, optional
+        Resource instance for the x86 VC++ Redistributable.
+    vcredist_x64 : Resource, optional
+        Resource instance for the x64 VC++ Redistributable.
+    sevenzip : Resource, optional
+        Resource instance for 7-Zip, used when 7z is not installed on the host.
+    libmspack : Resource, optional
+        Private library dependency for the downloaded cabextract.
+    cabextract : Resource, optional
+        Resource instance for cabextract, used when it is not installed on the host.
 
     Raises
     -------
@@ -779,6 +809,15 @@ class ResourceInfo:
     mod_organizer: Resource = None
     winetricks: Resource = None
     java: Resource | None = None
+    vcredist_x86: Resource | None = None
+    vcredist_x64: Resource | None = None
+    sevenzip: Resource | None = None
+    cabextract: Resource | None = None
+    libmspack: Resource | None = None
+    sevenzip_arm64: Resource | None = None
+    cabextract_arm64: Resource | None = None
+    libmspack_arm64: Resource | None = None
+    mod_organizer_arm64: Resource | None = None
 
     @classmethod
     def from_dict(cls, data: "dict[str, any] | ResourceInfo") -> "ResourceInfo":
@@ -788,6 +827,33 @@ class ResourceInfo:
             mod_organizer=Resource.from_dict(data.get("mod_organizer")),
             winetricks=Resource.from_dict(data.get("winetricks")),
             java=Resource.from_dict(data.get("java")) if "java" in data else None,
+            vcredist_x86=Resource.from_dict(data.get("vcredist_x86"))
+            if "vcredist_x86" in data
+            else None,
+            vcredist_x64=Resource.from_dict(data.get("vcredist_x64"))
+            if "vcredist_x64" in data
+            else None,
+            sevenzip=Resource.from_dict(data.get("sevenzip"))
+            if "sevenzip" in data
+            else None,
+            libmspack=Resource.from_dict(data.get("libmspack"))
+            if "libmspack" in data
+            else None,
+            sevenzip_arm64=Resource.from_dict(data.get("sevenzip_arm64"))
+            if "sevenzip_arm64" in data
+            else None,
+            cabextract_arm64=Resource.from_dict(data.get("cabextract_arm64"))
+            if "cabextract_arm64" in data
+            else None,
+            libmspack_arm64=Resource.from_dict(data.get("libmspack_arm64"))
+            if "libmspack_arm64" in data
+            else None,
+            mod_organizer_arm64=Resource.from_dict(data.get("mod_organizer_arm64"))
+            if "mod_organizer_arm64" in data
+            else None,
+            cabextract=Resource.from_dict(data.get("cabextract"))
+            if "cabextract" in data
+            else None,
         )
 
     def __post_init__(self):
@@ -901,17 +967,35 @@ def load_resource_info(path: Path | None = None):
     with open(path, "r", encoding="utf-8") as file:
         yml = yaml.load(file.read(), yaml.SafeLoader)
     logger.trace(f"Parsed resource info YAML: {yml}")
+    resources = {}
     for key, value in yml.get("resources", {}).items():
-        if key == "mod_organizer":
-            mod_organizer = Resource.from_dict(value)
-        elif key == "winetricks":
-            winetricks = Resource.from_dict(value)
-        elif key == "java":
-            java = Resource.from_dict(value)
+        resources[key] = Resource.from_dict(value)
+
+    # A refreshed config can predate resources this version needs, so fill gaps from the bundled copy
+    bundled = internal_file("cfg", "resource_info.yml")
+    if path.resolve() != bundled.resolve():
+        with open(bundled, "r", encoding="utf-8") as file:
+            defaults = yaml.load(file.read(), yaml.SafeLoader)
+        for key, value in defaults.get("resources", {}).items():
+            if key not in resources:
+                logger.debug(
+                    f"Resource '{key}' missing from {path}; using bundled default"
+                )
+                resources[key] = Resource.from_dict(value)
+
     resource_info = ResourceInfo(
-        mod_organizer=mod_organizer,
-        winetricks=winetricks,
-        java=java if "java" in locals() else None,
+        mod_organizer=resources.get("mod_organizer"),
+        winetricks=resources.get("winetricks"),
+        java=resources.get("java"),
+        vcredist_x86=resources.get("vcredist_x86"),
+        vcredist_x64=resources.get("vcredist_x64"),
+        sevenzip=resources.get("sevenzip"),
+        cabextract=resources.get("cabextract"),
+        libmspack=resources.get("libmspack"),
+        sevenzip_arm64=resources.get("sevenzip_arm64"),
+        cabextract_arm64=resources.get("cabextract_arm64"),
+        libmspack_arm64=resources.get("libmspack_arm64"),
+        mod_organizer_arm64=resources.get("mod_organizer_arm64"),
     )
     logger.trace(f"Loaded resource_info: {resource_info}")
 
@@ -958,29 +1042,44 @@ class Plugin:
         More info: https://github.com/Kezyma/ModOrganizer-Plugins/blob/main/docs/pluginfinder.md#adding-your-plugin
     direct : str, optional
         Direct download URL for the plugin archive.
-        Must be provided if manifest is not provided.
+    nexus : dict, optional
+        Nexus Mods download info: 'mod_id' and 'file_id' are required; 'slug' is the
+        Nexus game slug and defaults to the current game's nexus_slug if omitted.
     checksum : str, optional
-        SHA-256 checksum of the plugin archive. Only used with direct downloads.
+        SHA-256 checksum of the plugin archive. Used with direct and Nexus downloads.
     file_whitelist : FileWhitelist, optional
-        File paths that should be included when installing the plugin. Only used with direct downloads.
+        File paths that should be included when installing the plugin. Used with direct and Nexus downloads.
     subdirectory : str, optional
         Subdirectory within the instance's plugins/ folder to install into. Defaults to plugins/ root.
 
     Raises
     -------
-    ValueError
-        If neither manifest nor direct is provided
+    SystemExit
+        If not exactly one of manifest, direct, or nexus is provided,
+        or if nexus data is missing 'mod_id' or 'file_id'.
     """
 
     manifest: str | None = None
     direct: str | None = None
+    nexus: dict[str, int | str] | None = None
     checksum: str | None = None
     file_whitelist: FileWhitelist | None = None
     subdirectory: str | None = None
 
     def __post_init__(self):
-        if not (self.manifest or self.direct):
-            logger.critical("Plugin: Either 'manifest' or 'direct' must be provided.")
+        sources = [s for s in (self.manifest, self.direct, self.nexus) if s]
+        if len(sources) != 1:
+            logger.critical(
+                "Plugin: Exactly one of 'manifest', 'direct', or 'nexus' must be provided."
+            )
+            logger.critical(
+                "This should not happen. Please report this to the developer."
+            )
+            raise SystemExit(1)
+        if self.nexus and not (self.nexus.get("mod_id") and self.nexus.get("file_id")):
+            logger.critical(
+                "Plugin: Both 'mod_id' and 'file_id' must be provided for nexus data."
+            )
             logger.critical(
                 "This should not happen. Please report this to the developer."
             )
@@ -1017,6 +1116,7 @@ def load_plugin_info(path: Path | None = None):
                 plugin_info[key] = Plugin(
                     manifest=value.get("manifest"),
                     direct=value.get("direct"),
+                    nexus=value.get("nexus"),
                     checksum=value.get("checksum"),
                     file_whitelist=FileWhitelist.from_dict(value["file_whitelist"])
                     if "file_whitelist" in value
@@ -1028,7 +1128,7 @@ def load_plugin_info(path: Path | None = None):
 
 # --- #
 
-version: Final = "7.0.0-rc7"
+version: Final = "7.1.3"
 """
 Current version of mo2-lint.
 """

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import os
 import re
 import ssl
 import tempfile
@@ -113,6 +114,12 @@ def pull_config():
         else:
             logger.trace(f"Config file already exists: {config_path}")
 
+        if not var.settings.refresh_configs:
+            logger.debug(
+                f"refresh_configs is disabled; skipping GitHub pull for {config}"
+            )
+            continue
+
         # Check if yml schema version is incompatbile (remote yaml has higher version number than local script)
         remote_raw = f"https://raw.githubusercontent.com/Furglitch/modorganizer2-linux-installer/refs/heads/main/configs/{config}"
 
@@ -199,8 +206,7 @@ def pre_init():
     var.load_settings()
     if var.settings.check_updates:
         check_update()
-    if var.settings.refresh_configs:
-        pull_config()  # Temporarily disable for development
+    pull_config()
     var.load_games_info()
     var.load_resource_info()
     var.load_plugin_info()
@@ -209,6 +215,29 @@ def pre_init():
     game_list = ", ".join(var.games_info.keys())
     plugin_list = ", ".join(var.plugin_info.keys())
 
+
+def run_protontricks_bridge():
+    """
+    Runs the protontricks CLI instead of the MO2-LINT CLI.
+
+    In a frozen (PyInstaller) build, sys.executable is the mo2-lint binary itself,
+    so protontricks cannot be launched with `sys.executable -c ...`. Instead, the
+    protontricks wrapper re-executes this binary with MO2_LINT_PROTONTRICKS_BRIDGE
+    set, and the arguments are forwarded to protontricks.
+    """
+    import sys
+
+    from protontricks.cli.main import main as protontricks_main
+
+    from shared import protontricks_arm64
+
+    protontricks_arm64.apply()
+    protontricks_main(sys.argv[1:])
+    raise SystemExit(0)
+
+
+if os.environ.get("MO2_LINT_PROTONTRICKS_BRIDGE") == "1":
+    run_protontricks_bridge()
 
 pre_init()
 
@@ -332,7 +361,7 @@ click_opt_theme = click.option(
     "-t",
     type=click.Choice(["auto", *var.theme_info.keys()], case_sensitive=False),
     default=var.settings.theme if var.settings and var.settings.theme else None,
-    help=f"Apply an included MO2 theme during installation.\nOptions: [auto, {', '.join(var.theme_info.keys())}]",
+    help="Apply an included MO2 theme during installation.",
 )
 click_opt_directory = click.option(
     "--directory",
@@ -346,6 +375,15 @@ click_unattended = click.option(
     is_flag=True,
     default=False,
     help="Run without interactive prompts, using defaults for all choices.",
+)
+click_opt_proton_version = click.option(
+    "--proton-version",
+    is_flag=False,
+    # This needs to be None so we can tell if the user is explicitly setting a
+    # specific Proton version (pinned), or if they want the default Proton
+    # version (unpinned).
+    default=None,
+    help="Pin to a specific version of Proton (Steam only).",
 )
 
 
@@ -409,14 +447,21 @@ class CustomCommand(click.Command):  # Move [OPTIONS] to the end in the full hel
             return usage
 
 
-@click.group()
+@click.group(invoke_without_command=True)
 @click.pass_context
 def cli(ctx):
     ctx.ensure_object(dict)
+    if ctx.invoked_subcommand is None:
+        start()
+        from tui.home import Dashboard
+
+        Dashboard().run()
+        return
 
 
 @cli.command(
-    cls=CustomCommand.MoveOptions, help=lang.help_install.format(list=game_list)
+    cls=CustomCommand.MoveOptions,
+    help=lang.help_install.format(list=game_list, plugin_list=plugin_list),
 )
 @click_version
 @click_help
@@ -441,13 +486,14 @@ def cli(ctx):
 @click.option(
     "--plugin",
     "-p",
-    type=str,
+    type=click.Choice(list(var.plugin_info.keys()), case_sensitive=False),
     multiple=True,
     default=tuple(var.settings.plugins)
     if var.settings and var.settings.plugins
     else (),
     help="Specify MO2 plugins to download and install.",
 )
+@click_opt_proton_version
 @click_opt_mo2_archive
 @click_opt_mo2_checksum
 @click_arg_game(required=True)
@@ -460,6 +506,7 @@ def install(
     script_extender: bool,
     plugin: tuple[str],
     theme: str | None,
+    proton_version: str | None,
     mo2_archive: str | None,
     mo2_checksum: str | None,
     log_level,
@@ -469,13 +516,6 @@ def install(
     logger.debug(
         f"Running install command with game={game}, directory={directory}, game_info_path={game_info_path}, launcher={launcher}, script_extender={script_extender}, plugin={plugin}, mo2_archive={mo2_archive}"
     )
-    if plugin:
-        for p in plugin:
-            if p not in var.plugin_info:
-                logger.critical(
-                    f"Plugin '{p}' not supported. Available plugins: {list(var.plugin_info.keys())}",
-                )
-                raise SystemExit(1)
     validate_mo2_archive(mo2_archive, mo2_checksum)
     _install(
         game,
@@ -486,6 +526,7 @@ def install(
         plugin,
         theme,
         launcher,
+        proton_version,
         Path(mo2_archive) if mo2_archive else None,
         mo2_checksum,
     )
@@ -563,6 +604,7 @@ def unpin(directory: Path, log_level, unattended: bool):
 @click_unattended
 @click_opt_game_info
 @click_opt_theme
+@click_opt_proton_version
 @click_opt_mo2_archive
 @click_opt_mo2_checksum
 @click_arg_directory(required=True)
@@ -570,6 +612,7 @@ def update(
     directory: Path,
     game_info_path: Path | None,
     theme: str | None,
+    proton_version: str | None,
     mo2_archive: str | None,
     mo2_checksum: str | None,
     log_level,
@@ -601,6 +644,7 @@ def update(
     _update(
         directory,
         theme,
+        proton_version,
         Path(mo2_archive) if mo2_archive else None,
         mo2_checksum,
     )

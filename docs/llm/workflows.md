@@ -41,14 +41,21 @@ make run ARGS="install skyrim /path/to/install"
 binaries must already be built (`make nxm-handler`, `make redirector`),
 otherwise runtime errors occur.
 
+For the Textual TUI in dev mode:
+
+```bash
+make textual
+```
+
 ## Builds
 
 | Command | Produces |
 |:--|:--|
-| `make _build` | Everything (`clean` + `mo2-lint`, which depends on `redirector` + `nxm-handler`). |
+| `make build` | Everything (`clean` + `mo2-lint`, which depends on `redirector` + `nxm-handler`). |
 | `make mo2-lint_only` | `mo2-lint` without rebuilding siblings. |
 | `make nxm-handler` | `nxm-handler` only. |
 | `make redirector` | `mo2-redirector.exe` via Windows Python 3.13 under Wine (`WINEPREFIX`, default `~/.wine-py`). |
+| `make textual` | Runs the TUI via `textual run` (dev only, no binary). |
 
 Build outputs go to `dist/` (gitignored). `build/` contents other than
 `hooks/` and `runtime_hooks.py` are cleaned by `make clean`.
@@ -57,20 +64,29 @@ Build outputs go to `dist/` (gitignored). `build/` contents other than
 
 Two layers:
 
-1. **Unit tests** (`tests/`, stdlib `unittest`, no extra deps):
+1. **Unit tests** (`tests/`, stdlib `unittest`) — exactly as CI
+   (`.github/workflows/unit-tests.yml`) runs them:
 
    ```bash
-   uv run python -m unittest discover -s tests -v
+   PYTHONPATH=src/mo2-lint:src uv run --locked python -m unittest discover -s tests
    ```
 
-   Current coverage: `tests/test_protontricks_filters.py` exercises
+   Current coverage: archive tools, ARM64 support, NXM handler, Proton names,
+   vcredist, plus `tests/test_protontricks_filters.py` for
    `util.wine.protontricks` filtering (`is_noise_line`, `error_from_line`,
-   `error_from_output`, `has_ignored_warning_exit`). Import path pattern:
+   `error_from_output`, `has_ignored_warning_exit`). Test import pattern:
 
    ```python
    sys.path.insert(0, str(REPO_ROOT / "src" / "mo2-lint"))
    sys.path.insert(0, str(REPO_ROOT / "src"))
    ```
+
+   `tests/verify_archive_tools.py` / `verify_frozen_build.py` are heavier
+   verification scripts (pinned downloads, frozen builds), also CI-run.
+   Note: 4 tests (`test_archive_tools` 7zip, 3× `test_arm64_support` symlink
+   assertions) fail on macOS (`/private/var` vs `/var`, host-tool
+   assumptions) — pre-existing on upstream, not regressions. Verify with
+   `git worktree` + pristine `upstream/main` if in doubt.
 
 2. **Docker multi-distro suite** (requires Docker; also runs on every PR):
 
@@ -81,7 +97,7 @@ Two layers:
    ```
 
    Distros: `test-ubuntu`, `test-arch`, `test-fedora`, `test-debian`,
-   `test-steamos`. See `docker/README.md` and `docs/contributing/testing.md`.
+   `test-steamos`. See `docker/README.md` and `docs/contributing/testing.mdx`.
 
 Run the relevant layer before submitting; Docker is the closer proxy to CI.
 
@@ -92,7 +108,7 @@ Run the relevant layer before submitting; Docker is the closer proxy to CI.
 - `uv-lock` — `uv.lock` must be current when dependencies change.
 - `ruff-check --fix`, `ruff-format` — lint + format (config in `pyproject.toml`).
 - `detect-private-key`, `trailing-whitespace`, `check-yaml`,
-  `end-of-file-fixer`, `check-added-large-files --maxkb=150`.
+  `end-of-file-fixer`, `check-added-large-files --maxkb=500`.
 - `conventional-pre-commit` (`commit-msg` stage) — rejects non-Conventional
   Commit messages.
 
@@ -105,8 +121,9 @@ PRs failing any gate are not reviewed.
   `chore(deps): ...`). The `commit-msg` hook enforces this locally.
 - **Atomic commits**: one logical change per commit; split refactors from
   behavior changes; do not bundle unrelated files.
-- **One feature/fix per PR** (`docs/contributing/pull-requests.md`).
+- **One feature/fix per PR** (`docs/contributing/pull-request.mdx`).
 - Game-affecting changes need doc updates; new games need a
-  `configs/game_info.yml` entry per `docs/contributing/configuration-files.md`
-  plus a Game Guide where applicable.
+  `configs/game_info.yml` entry per `docs/contributing/configuration-files.mdx`
+  plus a Game Guide where applicable. Contributor setup lives in
+  `docs/contributing/environment.mdx` (root `CONTRIBUTING.md` just links the site).
 - No manual PR labels — GitHub Actions labels from title/body.

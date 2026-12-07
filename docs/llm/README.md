@@ -27,7 +27,10 @@ Read the files here before making code changes.
    subject line (enforced by pre-commit `commit-msg` hook).
 3. **Keep this directory current.** If a change alters architecture, workflow,
    or conventions, update the matching file in the same PR/commit series.
-4. **Never publish.** Files here carry `nav_exclude: true` and `docs/_config.yml`
-   excludes `llm/` from the site build. Do not link to them from user docs.
+4. **Never publish.** Files here carry `nav_exclude: true` and are never
+   linked from user docs. The site builds with Docusaurus from `docs/` via
+   the external `docs.furglitch.com` repo (`pages.yml` dispatch) — there is
+   no in-repo site config that enumerates pages, so staying unlinked is what
+   keeps this directory out of the published site.
 5. **Leave unrelated work alone.** Untracked or unrelated modified files
    (e.g. someone else's draft) are not yours to commit or delete.

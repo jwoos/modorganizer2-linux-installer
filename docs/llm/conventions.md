@@ -52,28 +52,33 @@ description: "Internal reference: code style, logging, CLI, and config rules."
 - Fatal errors: `logger.critical(...)` then `raise SystemExit(1)`. Never bare
   `sys.exit()` with a string, never swallow with `pass` (note `S110` is
   ruff-ignored, so be deliberate — silent `except: pass` still needs a comment).
-- `protontricks.run()` catches `SystemExit` from the in-process
-  `protontricks.cli.main` call: warning-only exits (`has_ignored_warning_exit`)
-  are tolerated, anything else is re-raised after `error_from_output()`.
-  `nxm-handler/protontricks_util.py` is intentionally lenient (logs non-zero
-  and continues) — do not "unify" the two without reason.
+- `protontricks.run()` spawns one subprocess per call and raises `SystemExit`
+  on non-zero exit after parsing output: warning-only exits
+  (`has_ignored_warning_exit`) are tolerated with a warning, anything else is
+  logged as an error and re-raised. `nxm-handler/protontricks_util.py` is the
+  lenient in-process variant (logs non-zero and continues) — do not "unify"
+  the two without reason.
 
 ## Protontricks output filtering
 
 `src/mo2-lint/util/wine/protontricks.py` (covered by
-`tests/test_protontricks_filters.py`):
+`tests/test_protontricks_filters.py`). Patterns live in tuples inside
+`is_noise_line()` / `error_from_line()`:
 
 - `is_warning_line()`: `^warning:` prefix.
-- `is_noise_line()`: `WINEPREFIX`, `Drive C:`, `wine N:` prefixes, `INFO`/`WARNING`
-  diagnostics, `err:hid` / `err:winebus` udev noise, `fixme:service` autostart,
-  `err:module:import_dll` / `loader_init`, `err:winediag`. Bare `wine:` loader
-  failures are **still fatal**.
-- `error_from_line()` matches `ERROR`, Steam-app-not-found, `error:`/`Error:`/
-  `Exception:`, `failed|not found|could not|unable to|isn't installed|aborted`,
-  tracebacks.
+- `is_noise_line()`: `WINEPREFIX`, `Drive C:`, `protontricks - wine N:`,
+  `protontricks (INFO|WARNING)` diagnostics, plus this fork's additions —
+  `err:hid` / `err:winebus` udev noise and the broad `pid:(err|fixme|warn)`
+  prefixes that swallow Wine diagnostic lines (`import_dll`, `loader_init`,
+  `winediag`, `fixme:service` autostart, ...). Bare `wine:` loader failures
+  are **still fatal** (no pid prefix, so they fall through to `error_from_line`).
+- `error_from_line()` runs only after the noise check: matches
+  `protontricks (ERROR)`, Steam-app-not-found, `error:`/`Error:`/`Exception:`,
+  tracebacks, `failed|not found|could not|...`.
 - When adding a new noise pattern, add a unit test in
-  `tests/test_protontricks_filters.py` first (see commits `7f7136d`, `f043b99`,
-  `437b0be` for the pattern).
+  `tests/test_protontricks_filters.py` first (see fork commits `7f7136d`,
+  `f04399b`, `437b0be` for the established pattern — re-applied onto
+  upstream's tuple refactor during the 7.1.x sync).
 
 ## YAML configs (`configs/`)
 
@@ -93,15 +98,17 @@ description: "Internal reference: code style, logging, CLI, and config rules."
     `file_whitelist`, `subdirectory`). Bundled + user files **merge**.
   - `theme_info.yml`: `parent` chains resolved by `resolve_theme()` with cycle
     detection; `stylesheet`/`nexus`/`root` inherit.
-- Full field reference: `docs/contributing/configuration-files.md`. Game
+- Full field reference: `docs/contributing/configuration-files.mdx`. Game
   workarounds reference files under `configs/workarounds/` mapped as
   `source → destination` in `game_info.yml`.
 
 ## What not to do
 
 - Do not import `protontricks` at module top level in new modules without
-  adding the `--hidden-import` + `build/hooks` coverage — follow the existing
-  lazy/in-function import pattern.
+  adding the `--hidden-import` + `build/hooks` coverage. `mo2-lint` avoids the
+  import entirely (isolated `sys.executable -c` subprocess / frozen bridge
+  mode); only the legacy `nxm-handler/protontricks_util.py` still imports
+  `protontricks.cli.main` at top level.
 - Do not hardcode `~/.config/mo2-lint` or `~/.cache/mo2-lint` strings;
-  derive them the way `pull_config()` / `protontricks_environment()` do.
+  derive them the way `pull_config()` / `get_winetricks_path()` do.
 - Do not link `docs/llm/` pages from user-facing docs or the site nav.

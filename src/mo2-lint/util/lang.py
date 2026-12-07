@@ -7,6 +7,8 @@ from loguru import logger
 from util import state_file as state
 from util import variables as var
 
+tui_choice = None
+
 help_install = """Create a new Mod Organizer 2 instance.
 \nGAME                            Game for the Mod Organizer 2 instance.
 \n                                Options: [{list}]
@@ -16,7 +18,31 @@ help_uninstall = """Uninstall an existing Mod Organizer 2 instance."""
 help_list = """List existing Mod Organizer 2 instances."""
 help_pin = """Pin the Mod Organizer 2 installation in the specified directory, preventing updates."""
 help_unpin = """Unpin the Mod Organizer 2 installation in the specified directory, allowing updates."""
-help_update = """Update the Mod Organizer 2 installation in the specified directory, as well as the launch option for the game."""
+help_update = """Update the Mod Organizer 2 installation in the specified directory, and refresh the launcher configuration for the game."""
+
+post_install_heroic = """Your Mod Organizer 2 instance has been created successfully.
+
+A launch option has been added to your game in Heroic, chosen in the 'Launch Options...' menu of the game, labeled 'Launch Mod Organizer'.
+If you do not see the launch option, please restart Heroic and check again.
+
+Additionally, certain games may require additional configuration or workarounds to function properly.
+Please refer to the documentation (link below) for your specific game for any additional steps that may be required.
+https://docs.furglitch.com/modorganizer2-linux-installer/game-guides/
+"""
+
+post_install_steam = """Your Mod Organizer 2 instance has been created successfully.
+
+For Steam, this instance uses a custom Proton compatibility tool instead of a launch option.
+In the game's properties, under the 'Compatibility' tab, check the box for 'Force the use of a specific Steam Play compatibility tool' and select the Proton version created by this installer, named 'MO2 {game}'.
+
+Ensure that you have at least one other game that has the original Proton version selected, otherwise it may be removed and the MO2 Proton version will break.
+
+After that, you may launch the game as you normally would, and the Mod Organizer 2 instance will be launched instead of the game directly.
+
+Additionally, certain games may require additional configuration or workarounds to function properly.
+Please refer to the documentation (link below) for your specific game for any additional steps that may be required.
+https://docs.furglitch.com/modorganizer2-linux-installer/game-guides/
+"""
 
 
 def list_instances(instance_list: list) -> list:
@@ -40,6 +66,44 @@ def list_instances(instance_list: list) -> list:
     return instances
 
 
+def prefix_instructions(launcher: str, game: str) -> str:
+    """
+    Returns the prefix setup instructions for the given launcher.
+
+    Parameters
+    ----------
+    launcher : str
+        The launcher the instance uses ("steam", "gog" or "epic").
+    game : str
+        The game identifier, used in the Steam compatibility tool name.
+    """
+    match launcher:
+        case "steam":
+            return f"""Before continuing, please ensure your Steam prefix is set up correctly:
+
+  1. Right-click on the game in your Steam library.
+  2. Select 'Properties', and navigate to the 'Compatibility' tab.
+  3. Check the box for 'Force the use of a specific Steam Play compatibility tool', if it's not already checked.
+  4. From the dropdown menu, select a standard Proton version (not 'MO2 {game}', which is created during installation).
+     * Proton 11.0 is the currently supported and recommended version, or the value from --proton-version if you changed it.
+     * Once installation is finished, you will be asked to switch this to 'MO2 {game}'.
+  5. If you haven't already, launch the game once to allow Steam to set up the prefix, then exit completely.
+  6. Do not launch the game again until the installation process is finished."""
+        case "gog" | "epic":
+            return """Before continuing, please ensure your Heroic prefix is set up correctly:
+
+  1. Right-click on the game in your Heroic library.
+  2. Select 'Settings', and navigate to the 'WINE' tab.
+  3. Under 'Wine Version', select your preferred Wine/Proton version.
+     * Proton - Proton 11.0 is the currently supported and recommended version.
+     * If Proton versions are not available, you will need to enable "Allow using Valve Proton builds to run games"
+       in Heroic's Settings, under the 'Advanced' tab. Then, ensure that Proton is downloaded and installed in Steam.
+  4. Optional: Navigate to the 'OTHER' tab and check 'Use Steam Runtime'. This is recommended and may help with compatibility.
+  5. If you haven't already, launch the game once to allow Heroic to set up the prefix, then exit completely.
+  6. Do not launch the game again until the installation process is finished."""
+    return ""
+
+
 def prompt_prefix_init() -> bool:
     """
     Prompts the user to confirm their game prefix has been set up.
@@ -56,28 +120,9 @@ def prompt_prefix_init() -> bool:
         logger.debug("Unattended mode: skipping prefix init prompt, defaulting to True")
         return True
 
-    match state.current_instance.launcher:
-        case "steam":
-            instructions = """Before continuing, please ensure your Steam prefix is set up correctly:
-
-  1. Right-click on the game in your Steam library.
-  2. Select 'Properties', and navigate to the 'Compatibility' tab.
-  3. Check the box for 'Force the use of a specific Steam Play compatibility tool', if it's not already checked.
-  4. From the dropdown menu, select your preferred Proton version. Proton 11.0 is the supported and recommended version.
-  5. If you haven't already, launch the game once to allow Steam to set up the prefix, then exit completely.
-  6. Do not launch the game again until the installation process is finished."""
-        case "gog" | "epic":
-            instructions = """Before continuing, please ensure your Heroic prefix is set up correctly:
-
-  1. Right-click on the game in your Heroic library.
-  2. Select 'Settings', and navigate to the 'WINE' tab.
-  3. Under 'Wine Version', select your preferred Wine/Proton version.
-     * Proton - Proton 11.0 is the currently supported and recommended version.
-     * If Proton versions are not available, you will need to enable "Allow using Valve Proton builds to run games"
-       in Heroic's Settings, under the 'Advanced' tab. Then, ensure that Proton is downloaded and installed in Steam.
-  4. Optional: Navigate to the 'OTHER' tab and check 'Use Steam Runtime'. This is recommended and may help with compatibility.
-  5. If you haven't already, launch the game once to allow Heroic to set up the prefix, then exit completely.
-  6. Do not launch the game again until the installation process is finished."""
+    instructions = prefix_instructions(
+        state.current_instance.launcher, state.current_instance.game
+    )
 
     msg = {
         "type": "confirm",
@@ -142,8 +187,11 @@ def prompt_install_scriptextender_choice(script_extenders: dict) -> int:
         f"Prompting user to select script extender from {len(script_extenders)} options"
     )
     if var.unattended:
-        logger.debug("Unattended mode: auto-selecting first script extender (index 0)")
-        return 0
+        index = len(script_extenders) - 1
+        logger.debug(
+            f"Unattended mode: auto-selecting newest script extender (index {index})"
+        )
+        return index
 
     message = "Multiple script extenders are available for installation.\n  Please select one: "
     choices = []
@@ -161,6 +209,11 @@ def prompt_install_scriptextender_choice(script_extenders: dict) -> int:
         else:
             runtime = runtimes
         choices.append(f"{idx}: Version {version} for runtime: [{runtime}]")
+
+    if tui_choice:
+        index = tui_choice(message, choices)
+        logger.debug(f"User selected script extender at index: {index}")
+        return index
 
     msg = {
         "type": "list",
@@ -418,3 +471,13 @@ def prompt_uninstall_trash_confirm() -> bool:
     result = prompt([msg])
     logger.debug(f"User confirmed permanent deletion: {result['confirm_trash_config']}")
     return result["confirm_trash_config"]
+
+
+# --- #
+
+ASCII: str = """
+▗▖  ▗▖ ▗▄▖ ▄▄▄▄ ▗▖   ▗▄▄▄▖▗▖  ▗▖▗▄▄▄▖
+▐▛▚▞▜▌▐▌ ▐▌   █ ▐▌     █  ▐▛▚▖▐▌  █
+▐▌  ▐▌▐▌ ▐▌█▀▀▀ ▐▌     █  ▐▌ ▝▜▌  █
+▐▌  ▐▌▝▚▄▞▘█▄▄▄ ▐▙▄▄▖▗▄█▄▖▐▌  ▐▌  █
+"""

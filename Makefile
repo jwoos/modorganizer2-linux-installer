@@ -1,9 +1,12 @@
-.PHONY: run _build redirector nxm-handler mo2-lint clean
+.PHONY: run build redirector nxm-handler mo2-lint clean
 
 run:
 	PYTHONPATH=src/mo2-lint:src uv run src/mo2-lint/__init__.py $(ARGS)
 
-_build: clean mo2-lint
+textual:
+	PYTHONPATH=src/mo2-lint:src textual run src/mo2-lint/__init__.py --dev
+
+build: clean mo2-lint
 
 mo2-lint: redirector nxm-handler
 	uv run pyinstaller --onefile --name mo2-lint \
@@ -14,10 +17,13 @@ mo2-lint: redirector nxm-handler
 		--hidden-import pydantic_core \
 		--hidden-import requests \
 		--hidden-import send2trash \
+		--hidden-import textual \
+		--hidden-import tomlkit \
 		--hidden-import websockets \
 		--hidden-import yaml \
 		--add-data "src/mo2-lint:src" \
 		--add-data "src/shared:src/shared" \
+		--add-data "src/steam-proton-wrapper:steam-proton-wrapper" \
 		--add-data "configs:cfg" \
 		--add-data "dist:dist" \
 		--runtime-hook "build/runtime_hooks.py" \
@@ -33,10 +39,13 @@ mo2-lint_only:
 		--hidden-import pydantic_core \
 		--hidden-import requests \
 		--hidden-import send2trash \
+		--hidden-import textual \
+		--hidden-import tomlkit \
 		--hidden-import websockets \
 		--hidden-import yaml \
 		--add-data "src/mo2-lint:src" \
 		--add-data "src/shared:src/shared" \
+		--add-data "src/steam-proton-wrapper:steam-proton-wrapper" \
 		--add-data "configs:cfg" \
 		--add-data "dist:dist" \
 		--runtime-hook "build/runtime_hooks.py" \
