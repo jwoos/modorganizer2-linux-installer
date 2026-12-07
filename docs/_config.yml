@@ -34,3 +34,7 @@ callouts:
   advanced:
     title: Advanced
     color: purple
+
+# Internal LLM reference — never published to the site.
+exclude:
+  - llm/
